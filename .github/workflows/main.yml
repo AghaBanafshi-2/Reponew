@@ -1,0 +1,51 @@
+name: Vibe Bot Build & Run
+
+on:
+  push:
+    branches: [ main, master ]
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: vibe-bot-run
+  cancel-in-progress: false
+
+jobs:
+  build-and-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "python-telegram-bot>=20.7"
+
+      - name: Write bot file from secret
+        env:
+          BOT_CONTENT: ${{ secrets.SECRET_PAYAMRESAN_NEWS }}
+        run: |
+          if [ -z "$BOT_CONTENT" ]; then
+            echo "::error::Secret SECRET_PAYAMRESAN_NEWS خالی است."
+            exit 1
+          fi
+          printf '%s' "$BOT_CONTENT" > vibe_bot.py
+          echo "✅ فایل ساخته شد — $(wc -c < vibe_bot.py) بایت"
+
+      - name: Validate syntax
+        run: python -m py_compile vibe_bot.py
+
+      - name: Run bot
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          timeout 21000 python vibe_bot.py || true
