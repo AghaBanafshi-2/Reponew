@@ -21,22 +21,30 @@ jobs:
           QUESTION=$(cat h.txt)
           echo "سوال: $QUESTION"
 
-          RESPONSE=$(curl -s https://models.github.ai/inference/chat/completions \
+          RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" https://models.inference.ai.azure.com/chat/completions \
             -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             -H "Content-Type: application/json" \
             -d "$(jq -n --arg q "$QUESTION" '{
-              model: "microsoft/Phi-4",
+              model: "Phi-4",
               messages: [{role: "user", content: $q}]
             }')")
 
-          # نمایش پاسخ خام برای دیباگ (در گزارش Actions دیده می‌شود)
-          echo "پاسخ خام: $RESPONSE"
+          # جدا کردن بدنه پاسخ از کد وضعیت
+          BODY=$(echo "$RESPONSE" | sed '/HTTP_STATUS:/d')
+          STATUS=$(echo "$RESPONSE" | grep -o 'HTTP_STATUS:[0-9]*' | cut -d: -f2)
 
-          ANSWER=$(echo "$RESPONSE" | jq -r '.choices[0].message.content // empty')
+          echo "کد وضعیت HTTP: $STATUS"
+          echo "پاسخ خام: $BODY"
+
+          if [ "$STATUS" != "200" ]; then
+            echo "❌ سرور خطا برگرداند (کد $STATUS)."
+            exit 1
+          fi
+
+          ANSWER=$(echo "$BODY" | jq -r '.choices[0].message.content // empty')
 
           if [ -z "$ANSWER" ]; then
-            echo "❌ خطا در دریافت پاسخ. پاسخ کامل سرور:"
-            echo "$RESPONSE"
+            echo "❌ پاسخ JSON معتبر نبود یا محتوا خالی بود."
             exit 1
           fi
 
