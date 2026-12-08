@@ -1,0 +1,53 @@
+name: Answer with Phi-4
+
+on:
+  push:
+    paths:
+      - 'h.txt'   # فقط وقتی h.txt تغییر کرد اجرا شود
+
+jobs:
+  answer:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # اجازه commit کردن answer.txt
+      models: read      # دسترسی به GitHub Models
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Read question and call Phi-4
+        run: |
+          QUESTION=$(cat h.txt)
+          echo "سوال: $QUESTION"
+
+          RESPONSE=$(curl -s https://models.github.ai/inference/chat/completions \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -n --arg q "$QUESTION" '{
+              model: "microsoft/Phi-4",
+              messages: [{role: "user", content: $q}]
+            }')")
+
+          # نمایش پاسخ خام برای دیباگ (در گزارش Actions دیده می‌شود)
+          echo "پاسخ خام: $RESPONSE"
+
+          ANSWER=$(echo "$RESPONSE" | jq -r '.choices[0].message.content // empty')
+
+          if [ -z "$ANSWER" ]; then
+            echo "❌ خطا در دریافت پاسخ. پاسخ کامل سرور:"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          echo "✅ پاسخ: $ANSWER"
+          printf '%s\n' "$ANSWER" > answer.txt
+
+      - name: Commit answer.txt by bot
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "🤖 پاسخ خودکار Phi-4 به h.txt"
+          file_pattern: answer.txt
+          commit_user_name: "github-actions[bot]"
+          commit_user_email: "github-actions[bot]@users.noreply.github.com"
+          commit_author: "github-actions[bot] <github-actions[bot]@users.noreply.github.com>"
