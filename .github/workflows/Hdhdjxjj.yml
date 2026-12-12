@@ -32,10 +32,28 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: 📦 Install tools
+      - name: 📦 Install tools (apktool 2.9.3 دستی)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq apktool zipalign apksigner unzip wget curl
+          sudo apt-get install -y -qq zipalign apksigner unzip wget curl
+          
+          # حذف apktool قدیمی apt (اگه نصب باشه)
+          sudo apt-get remove -y apktool || true
+          
+          # دانلود apktool 2.9.3 رسمی
+          APKTOOL_VERSION="2.9.3"
+          echo "📥 دانلود apktool ${APKTOOL_VERSION}..."
+          curl -L -o apktool.jar "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
+          curl -L -o apktool "https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool"
+          chmod +x apktool apktool.jar
+          
+          # نصب به /usr/local/bin
+          sudo mv apktool.jar /usr/local/bin/apktool.jar
+          sudo mv apktool /usr/local/bin/apktool
+          sudo chmod +x /usr/local/bin/apktool
+          
+          echo "✅ نسخه apktool:"
+          apktool --version
 
       - name: ⬇️ Download APK
         run: |
