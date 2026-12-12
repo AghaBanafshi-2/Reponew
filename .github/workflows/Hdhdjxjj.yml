@@ -1,0 +1,147 @@
+name: Change APK Package Name
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: 'لینک دانلود مستقیم فایل APK (باید به .apk ختم شود یا فایل واقعی APK باشد)'
+        required: true
+        type: string
+      new_package:
+        description: 'نام پکیج جدید (پیش‌فرض: com.iran.packagechenger.me.io)'
+        required: false
+        default: 'com.aghabanafshi.repo.git.io'
+        type: string
+      app_label:
+        description: 'نام نمایشی برنامه (اختیاری - خالی بگذارید تا تغییر نکند)'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  rename-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout repository
+        uses: actions/checkout@v4
+
+      - name: ☕ Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: 📦 Install dependencies (apktool, zipalign, apksigner)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apktool zipalign apksigner unzip wget
+
+      - name: ⬇️ Download source APK
+        run: |
+          echo "Downloading: ${{ inputs.apk_url }}"
+          wget -q --show-progress -O original.apk "${{ inputs.apk_url }}"
+          file original.apk
+          ls -lh original.apk
+
+      - name: 🔍 Verify APK validity
+        run: |
+          if ! unzip -l original.apk > /dev/null 2>&1; then
+            echo "❌ The downloaded file is not a valid APK/ZIP!"
+            exit 1
+          fi
+          echo "✅ APK is valid."
+
+      - name: 🛠 Decode APK with apktool
+        run: |
+          apktool d -f original.apk -o decoded
+
+      - name: ✏️ Change package name in AndroidManifest.xml
+        run: |
+          OLD_PKG=$(grep -oP 'package="\K[^"]+' decoded/AndroidManifest.xml | head -1)
+          echo "Old package: $OLD_PKG"
+          echo "New package: ${{ inputs.new_package }}"
+          
+          # جایگزینی نام پکیج در AndroidManifest
+          sed -i "s|package=\"$OLD_PKG\"|package=\"${{ inputs.new_package }}\"|g" decoded/AndroidManifest.xml
+          
+          # ذخیره نام قدیمی برای مرحله بعد
+          echo "$OLD_PKG" > old_pkg.txt
+          
+          # اگر نام نمایشی داده شده بود، تغییر بده
+          if [ -n "${{ inputs.app_label }}" ]; then
+            sed -i "s|<application[^>]*android:label=\"[^\"]*\"|<application android:label=\"${{ inputs.app_label }}\"|" decoded/AndroidManifest.xml || true
+          fi
+          
+          # نمایش نتیجه
+          grep -oP 'package="\K[^"]+' decoded/AndroidManifest.xml | head -1
+
+      - name: 🔁 Replace old package name in smali files (deep rename)
+        run: |
+          OLD_PKG=$(cat old_pkg.txt)
+          NEW_PKG="${{ inputs.new_package }}"
+          OLD_PATH=$(echo "$OLD_PKG" | tr '.' '/')
+          NEW_PATH=$(echo "$NEW_PKG" | tr '.' '/')
+          
+          # جایگزینی رشته‌ای در همه فایل‌های smali
+          find decoded -type f -name "*.smali" -exec sed -i "s|$OLD_PKG|$NEW_PKG|g" {} +
+          
+          # جایگزینی مسیرها در فایل‌های XML (مثلاً برای references)
+          find decoded -type f -name "*.xml" -exec sed -i "s|$OLD_PKG|$NEW_PKG|g" {} +
+          
+          # جابجایی پوشه smali قدیمی به مسیر جدید (اگر وجود داشته باشد)
+          for d in decoded/smali decoded/smali_classes*; do
+            if [ -d "$d/$OLD_PATH" ]; then
+              mkdir -p "$d/$(dirname "$NEW_PATH")"
+              mv "$d/$OLD_PATH" "$d/$NEW_PATH"
+              echo "Moved: $d/$OLD_PATH -> $d/$NEW_PATH"
+            fi
+          done
+          
+          echo "✅ Deep rename done."
+
+      - name: 🏗 Rebuild APK with apktool
+        run: |
+          apktool b decoded -o unsigned.apk
+          ls -lh unsigned.apk
+
+      - name: 🔐 Generate keystore and sign APK
+        run: |
+          # ساخت keystore موقت
+          keytool -genkeypair -v \
+            -keystore my-release-key.jks \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -alias myalias \
+            -storepass password123 -keypass password123 \
+            -dname "CN=Temp, OU=Temp, O=Temp, L=Temp, S=Temp, C=IR" 2>/dev/null
+          
+          # zipalign
+          zipalign -v -p 4 unsigned.apk aligned.apk
+          
+          # امضا
+          apksigner sign --ks my-release-key.jks \
+            --ks-pass pass:password123 \
+            --key-pass pass:password123 \
+            --out renamed.apk aligned.apk
+          
+          # بررسی امضا
+          apksigner verify renamed.apk
+          ls -lh renamed.apk
+
+      - name: 📤 Upload renamed APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: renamed-apk-${{ github.run_number }}
+          path: renamed.apk
+          retention-days: 7
+
+      - name: 📝 Summary
+        run: |
+          echo "## ✅ APK با موفقیت تغییر نام یافت" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| مورد | مقدار |" >> $GITHUB_STEP_SUMMARY
+          echo "|------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| نام پکیج جدید | \`${{ inputs.new_package }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| فایل خروجی | \`renamed.apk\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| حجم | $(du -h renamed.apk | cut -f1) |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "🔽 از بخش **Artifacts** پایین همین صفحه، \`renamed.apk\` را دانلود کنید." >> $GITHUB_STEP_SUMMARY
