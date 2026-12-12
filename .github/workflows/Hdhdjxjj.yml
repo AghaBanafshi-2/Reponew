@@ -10,7 +10,7 @@ on:
       new_package:
         description: 'نام پکیج جدید'
         required: false
-        default: 'com.aghabanafshiproject'
+        default: 'com.iran.packagechenger.me.io'
         type: string
       app_label:
         description: 'نام نمایشی جدید (اختیاری)'
@@ -21,6 +21,7 @@ on:
 jobs:
   rename-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v4
@@ -34,25 +35,64 @@ jobs:
       - name: 📦 Install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq apktool zipalign apksigner unzip wget
+          sudo apt-get install -y -qq apktool zipalign apksigner unzip wget curl
 
       - name: ⬇️ Download APK
         run: |
-          wget -q --show-progress -O original.apk "${{ inputs.apk_url }}"
-          file original.apk
+          echo "🔽 شروع دانلود از: ${{ inputs.apk_url }}"
+          echo "----------------------------------------"
+          SUCCESS=0
+          for i in 1 2 3 4 5; do
+            echo "تلاش $i از 5..."
+            if wget --tries=3 --timeout=60 --waitretry=10 --retry-connrefused \
+                    --progress=bar:force:noscroll \
+                    -O original.apk "${{ inputs.apk_url }}"; then
+              SUCCESS=1
+              echo ""
+              echo "✅✅✅ دانلود با موفقیت تمام شد ✅✅✅"
+              break
+            fi
+            echo "❌ تلاش $i شکست خورد، ۱۰ ثانیه صبر..."
+            sleep 10
+          done
+          if [ "$SUCCESS" != "1" ]; then
+            echo "❌❌❌ دانلود بعد از ۵ تلاش شکست خورد ❌❌❌"
+            exit 1
+          fi
+          echo "----------------------------------------"
+          echo "📦 اطلاعات فایل دانلود شده:"
           ls -lh original.apk
-          unzip -l original.apk | head -20
+          file original.apk
+          echo "📊 حجم فایل: $(du -h original.apk | cut -f1)"
+          echo "----------------------------------------"
 
       - name: 🔍 Verify APK
         run: |
-          unzip -l original.apk > /dev/null 2>&1 || (echo "❌ APK نامعتبر" && exit 1)
-          echo "✅ APK معتبر است"
+          if ! unzip -t original.apk > /dev/null 2>&1; then
+            echo "❌ فایل APK معتبر نیست!"
+            exit 1
+          fi
+          echo "✅ APK سالم و معتبر است"
 
       - name: 🛠 Decode APK
         run: |
+          echo "🛠 شروع decode..."
           apktool d -f original.apk -o decoded
-          echo "--- محتوای decoded ---"
+          echo "✅ Decode تمام شد"
+          echo "--- محتوای پوشه decoded ---"
           ls decoded
+
+      - name: 🧪 Test rebuild سالم (بدون تغییر)
+        run: |
+          echo "🧪 تست rebuild بدون هیچ تغییری..."
+          if apktool b decoded -o test.apk; then
+            echo "✅ rebuild سالم کار می‌کند"
+            rm -f test.apk
+          else
+            echo "❌ rebuild حتی بدون تغییر هم fail شد"
+            echo "→ مشکل از apktool یا خود APK است"
+            exit 1
+          fi
 
       - name: ✏️ Change package name in Manifest
         run: |
@@ -64,26 +104,19 @@ jobs:
           if [ -n "${{ inputs.app_label }}" ]; then
             sed -i "s|android:label=\"[^\"]*\"|android:label=\"${{ inputs.app_label }}\"|" decoded/AndroidManifest.xml || true
           fi
-          echo "--- بعد از تغییر ---"
+          echo "✅ Manifest ویرایش شد"
           grep -oP 'package="\K[^"]+' decoded/AndroidManifest.xml | head -1
 
-      - name: 🗑 حذف همه‌ی R.smali و R\$*.smali (بازسازی خودکار توسط apktool)
-        run: |
-          echo "🧹 پاک کردن R.smali ها..."
-          find decoded -type f \( -name 'R.smali' -o -name 'R\$*.smali' \) -print -delete
-          echo "✅ تعداد باقی‌مانده:"
-          find decoded -type f \( -name 'R.smali' -o -name 'R\$*.smali' \) | wc -l
-
-      - name: 🔁 Replace package in other smali files
+      - name: 🔁 Replace in smali files
         run: |
           OLD_PKG=$(cat old_pkg.txt)
           NEW_PKG="${{ inputs.new_package }}"
-          echo "🔍 جستجوی $OLD_PKG در فایل‌های smali (به جز R)..."
+          echo "🔍 جستجوی $OLD_PKG در smali (به جز R)..."
           find decoded -type f -name "*.smali" \
             ! -name 'R.smali' ! -name 'R\$*.smali' \
             -exec grep -l "$OLD_PKG" {} + > files.txt 2>/dev/null || true
           COUNT=$(wc -l < files.txt 2>/dev/null || echo 0)
-          echo "📄 تعداد فایل‌های نیازمند تغییر: $COUNT"
+          echo "📄 تعداد فایل smali با پکیج قدیمی: $COUNT"
           if [ "$COUNT" -gt 0 ]; then
             while IFS= read -r f; do
               [ -z "$f" ] && continue
@@ -111,14 +144,18 @@ jobs:
               echo "📁 $d/$OLD_PATH → $d/$NEW_PATH"
             fi
           done
+          echo "✅ پوشه‌ها منتقل شدند"
 
       - name: 🏗 Rebuild APK
         run: |
+          echo "🏗 شروع rebuild نهایی..."
           apktool b decoded -o unsigned.apk
+          echo "✅ Rebuild تمام شد"
           ls -lh unsigned.apk
 
       - name: 🔐 Sign APK
         run: |
+          echo "🔐 شروع امضا..."
           keytool -genkeypair -v \
             -keystore my-release-key.jks \
             -keyalg RSA -keysize 2048 -validity 10000 \
@@ -132,6 +169,7 @@ jobs:
             --out renamed.apk aligned.apk
           apksigner verify renamed.apk
           ls -lh renamed.apk
+          echo "✅ امضا تمام شد"
 
       - name: 📤 Upload artifact
         uses: actions/upload-artifact@v4
@@ -143,10 +181,13 @@ jobs:
       - name: 📝 Summary
         if: always()
         run: |
-          echo "## نتیجه" >> $GITHUB_STEP_SUMMARY
-          echo "- نام پکیج جدید: \`${{ inputs.new_package }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "## 📊 نتیجه اجرا" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- **پکیج جدید:** \`${{ inputs.new_package }}\`" >> $GITHUB_STEP_SUMMARY
           if [ -f renamed.apk ]; then
-            echo "- ✅ فایل خروجی: $(ls -lh renamed.apk | awk '{print $5}')" >> $GITHUB_STEP_SUMMARY
+            echo "- **وضعیت:** ✅ موفق" >> $GITHUB_STEP_SUMMARY
+            echo "- **حجم خروجی:** $(ls -lh renamed.apk | awk '{print $5}')" >> $GITHUB_STEP_SUMMARY
+            echo "- **نام فایل:** \`renamed.apk\`" >> $GITHUB_STEP_SUMMARY
           else
-            echo "- ❌ خروجی ساخته نشد" >> $GITHUB_STEP_SUMMARY
+            echo "- **وضعیت:** ❌ خروجی ساخته نشد" >> $GITHUB_STEP_SUMMARY
           fi
