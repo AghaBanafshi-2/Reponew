@@ -4,16 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: 'لینک دانلود مستقیم فایل APK'
+        description: 'لینک دانلود مستقیم APK'
         required: true
         type: string
       new_package:
         description: 'نام پکیج جدید'
         required: false
-        default: 'com.testaghabanafshiproject'
+        default: 'com.aghabanafshiproject'
         type: string
       app_label:
-        description: 'نام نمایشی برنامه (اختیاری)'
+        description: 'نام نمایشی جدید (اختیاری)'
         required: false
         default: ''
         type: string
@@ -22,93 +22,93 @@ jobs:
   rename-apk:
     runs-on: ubuntu-latest
     steps:
-      - name: 📥 Checkout repository
+      - name: 📥 Checkout
         uses: actions/checkout@v4
 
-      - name: ☕ Set up Java 17
+      - name: ☕ Setup Java 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: 📦 Install dependencies
+      - name: 📦 Install tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq apktool zipalign apksigner unzip wget
 
-      - name: ⬇️ Download source APK
+      - name: ⬇️ Download APK
         run: |
           wget -q --show-progress -O original.apk "${{ inputs.apk_url }}"
           file original.apk
           ls -lh original.apk
+          unzip -l original.apk | head -20
 
-      - name: 🔍 Verify APK validity
+      - name: 🔍 Verify APK
         run: |
-          if ! unzip -l original.apk > /dev/null 2>&1; then
-            echo "❌ فایل دانلود شده APK معتبر نیست!"
-            exit 1
-          fi
-          echo "✅ APK معتبر است."
+          unzip -l original.apk > /dev/null 2>&1 || (echo "❌ APK نامعتبر" && exit 1)
+          echo "✅ APK معتبر است"
 
       - name: 🛠 Decode APK
         run: |
           apktool d -f original.apk -o decoded
+          echo "--- محتوای decoded ---"
+          ls decoded
 
-      - name: ✏️ Change package name in AndroidManifest.xml
+      - name: ✏️ Change package name in Manifest
         run: |
           OLD_PKG=$(grep -oP 'package="\K[^"]+' decoded/AndroidManifest.xml | head -1)
-          echo "Old package: $OLD_PKG"
-          echo "New package: ${{ inputs.new_package }}"
+          echo "OLD: $OLD_PKG"
+          echo "NEW: ${{ inputs.new_package }}"
           echo "$OLD_PKG" > old_pkg.txt
           sed -i "s|package=\"$OLD_PKG\"|package=\"${{ inputs.new_package }}\"|g" decoded/AndroidManifest.xml
           if [ -n "${{ inputs.app_label }}" ]; then
             sed -i "s|android:label=\"[^\"]*\"|android:label=\"${{ inputs.app_label }}\"|" decoded/AndroidManifest.xml || true
           fi
+          echo "--- بعد از تغییر ---"
           grep -oP 'package="\K[^"]+' decoded/AndroidManifest.xml | head -1
 
-      - name: 🔁 Replace package name in smali (SAFE MODE)
+      - name: 🗑 حذف همه‌ی R.smali و R\$*.smali (بازسازی خودکار توسط apktool)
+        run: |
+          echo "🧹 پاک کردن R.smali ها..."
+          find decoded -type f \( -name 'R.smali' -o -name 'R\$*.smali' \) -print -delete
+          echo "✅ تعداد باقی‌مانده:"
+          find decoded -type f \( -name 'R.smali' -o -name 'R\$*.smali' \) | wc -l
+
+      - name: 🔁 Replace package in other smali files
         run: |
           OLD_PKG=$(cat old_pkg.txt)
           NEW_PKG="${{ inputs.new_package }}"
-          OLD_PATH=$(echo "$OLD_PKG" | tr '.' '/')
-          NEW_PATH=$(echo "$NEW_PKG" | tr '.' '/')
-
-          echo "🔍 جستجوی فایل‌های smali که نام پکیج قدیمی دارند (به جز R.smali و R\$*.smali)..."
-
-          # فقط فایل‌هایی که نام پکیج قدیمی رو دارن و R.smali نیستن
+          echo "🔍 جستجوی $OLD_PKG در فایل‌های smali (به جز R)..."
           find decoded -type f -name "*.smali" \
             ! -name 'R.smali' ! -name 'R\$*.smali' \
-            -exec grep -l "$OLD_PKG" {} + > files_to_fix.txt || true
+            -exec grep -l "$OLD_PKG" {} + > files.txt 2>/dev/null || true
+          COUNT=$(wc -l < files.txt 2>/dev/null || echo 0)
+          echo "📄 تعداد فایل‌های نیازمند تغییر: $COUNT"
+          if [ "$COUNT" -gt 0 ]; then
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              sed -i "s|$OLD_PKG|$NEW_PKG|g" "$f"
+            done < files.txt
+          fi
+          echo "✅ smali اصلاح شد"
 
-          echo "📄 تعداد فایل‌های نیازمند تغییر: $(wc -l < files_to_fix.txt)"
-
-          # جایگزینی فقط داخل محتوای همون فایل‌ها (نه اسم فایل)
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            sed -i "s|$OLD_PKG|$NEW_PKG|g" "$f"
-          done < files_to_fix.txt
-
-          echo "✅ محتوای smali اصلاح شد."
-
-      - name: 📂 Move smali directories (SAFE MODE)
+      - name: 📂 Move package directories
         run: |
           OLD_PKG=$(cat old_pkg.txt)
           NEW_PKG="${{ inputs.new_package }}"
           OLD_PATH=$(echo "$OLD_PKG" | tr '.' '/')
           NEW_PATH=$(echo "$NEW_PKG" | tr '.' '/')
-
           for d in decoded/smali decoded/smali_classes*; do
             [ -d "$d" ] || continue
             if [ -d "$d/$OLD_PATH" ]; then
               mkdir -p "$d/$(dirname "$NEW_PATH")"
-              # اگر مقصد از قبل وجود داره، محتویات رو ادغام کن
               if [ -d "$d/$NEW_PATH" ]; then
-                cp -r "$d/$OLD_PATH/." "$d/$NEW_PATH/"
+                cp -a "$d/$OLD_PATH/." "$d/$NEW_PATH/"
                 rm -rf "$d/$OLD_PATH"
               else
                 mv "$d/$OLD_PATH" "$d/$NEW_PATH"
               fi
-              echo "📁 منتقل شد: $d/$OLD_PATH → $d/$NEW_PATH"
+              echo "📁 $d/$OLD_PATH → $d/$NEW_PATH"
             fi
           done
 
@@ -139,3 +139,14 @@ jobs:
           name: renamed-apk-${{ github.run_number }}
           path: renamed.apk
           retention-days: 7
+
+      - name: 📝 Summary
+        if: always()
+        run: |
+          echo "## نتیجه" >> $GITHUB_STEP_SUMMARY
+          echo "- نام پکیج جدید: \`${{ inputs.new_package }}\`" >> $GITHUB_STEP_SUMMARY
+          if [ -f renamed.apk ]; then
+            echo "- ✅ فایل خروجی: $(ls -lh renamed.apk | awk '{print $5}')" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "- ❌ خروجی ساخته نشد" >> $GITHUB_STEP_SUMMARY
+          fi
